@@ -1,0 +1,52 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scrap Broker: Crossout resale advisor</title>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#151a20;--panel:#1e252e;--line:#34404d;--text:#e9e6de;--dim:#9aa6b2;--amber:#f2a900;--good:#55d6a0;--risk:#ef8a62}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:32px 18px}h1,h2,.big{font-family:"Chakra Petch",sans-serif;margin:0}
+h1{font-size:2.4rem;border-left:8px solid var(--amber);padding-left:14px}p{color:var(--dim)}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin:24px 0}
+label{display:grid;gap:6px;color:var(--dim)}input,select{font:inherit;padding:11px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:4px}
+#coins{border-color:var(--amber);font-weight:600}
+#best{background:var(--panel);border-top:4px solid var(--amber);padding:22px}
+.big{font-size:2rem;color:var(--good)}.wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;margin-top:20px}
+td,th{text-align:right;padding:10px;border-bottom:1px solid var(--line);white-space:nowrap}td:first-child,th:first-child{text-align:left}
+.safe{color:var(--good)}.risky{color:var(--risk)}
+</style></head><body><main>
+<h1>Scrap Broker</h1><p>Enter your coins to see which Crossout item (PC) has the best expected resale profit.</p>
+<form onsubmit="return false">
+<label>Your coins<input id="coins" type="number" min="0" value="500"></label>
+<label>How long you can wait<select id="hold"><option value="6">A few hours</option><option value="48" selected>1 to 3 days</option><option value="168">About a week</option><option value="336">Two weeks or more</option></select></label>
+<label>How you buy<select id="mode"><option value="order">Place a buy order (may not fill)</option><option value="now">Buy instantly</option></select></label>
+<label>Market fee (%)<input id="fee" type="number" value="10" min="0" max="50"></label>
+</form>
+<section id="best" aria-live="polite">Loading market data…</section>
+<div class="wrap"><table id="rest"></table></div>
+<p id="status"></p>
+<p>Estimates only, never a guarantee. Game updates and events can move prices suddenly. Prices from CrossoutDB.</p>
+</main><script>
+const $=id=>document.getElementById(id),f=n=>n.toFixed(2);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let data;
+function show(){
+  if(!data)return;
+  const h=$("hold").value,coins=+$("coins").value,keep=1-$("fee").value/100,q=data.quality[h];
+  const age=Math.round((Date.now()/1000-data.updated)/3600);
+  $("status").textContent="Data updated "+age+" h ago. "+(!q?"The AI does not have enough history for this waiting time yet.":q.useful?"On unseen data the AI’s average price error was "+f(q.error*100)+"%, against "+f(q.naive*100)+"% when assuming no change.":"For this waiting time the AI did no better than assuming no change, so current prices are used.");
+  const list=data.items.filter(i=>i.p[h]).map(i=>{
+    const cost=$("mode").value=="order"?i.b+.01:i.s;
+    const sell=i.s*Math.exp(i.p[h][0])-.01,low=i.s*Math.exp(i.p[h][1])-.01;
+    const unit=sell*keep-cost,qty=Math.min(Math.floor(coins/cost),Math.max(1,Math.floor(Math.min(i.so,i.bo)*.2)));
+    const safe=low*keep>cost;
+    return{n:esc(i.n),cost,sell,unit,qty,safe,total:unit*qty,score:unit*qty*(safe?1:.5)};
+  }).filter(x=>x.qty>0&&x.unit>0).sort((a,b)=>b.score-a.score).slice(0,10);
+  const tag=x=>x.safe?'<span class="safe">Lower risk</span>':'<span class="risky">Risky</span>';
+  const b=list[0];
+  $("best").innerHTML=b?`<h2>Buy ${b.qty} × ${b.n}</h2><div class="big">+${f(b.total)} coins expected</div><p>Pay ${f(b.cost)} each, then list at about ${f(b.sell)}. ${tag(b)}</p>`:"<h2>No profitable buy found</h2><p>Keep your coins, or try another waiting time or more coins.</p>";
+  $("rest").innerHTML=list.length>1?"<tr><th>Other options</th><th>Quantity</th><th>Buy at</th><th>Sell at</th><th>Profit</th><th>Risk</th></tr>"+list.slice(1).map(x=>`<tr><td>${x.n}</td><td>${x.qty}</td><td>${f(x.cost)}</td><td>${f(x.sell)}</td><td>${f(x.total)}</td><td>${tag(x)}</td></tr>`).join(""):"";
+}
+document.querySelector("form").oninput=show;
+fetch("data.json",{cache:"no-store"}).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{data=d;show()})
+.catch(()=>$("best").textContent="No market data yet. Run the “update” workflow in your GitHub repository, then reload.");
+</script></body></html>
