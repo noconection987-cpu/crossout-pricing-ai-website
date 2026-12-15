@@ -1,40 +1,60 @@
 import json, os, time, urllib.request
+from html.parser import HTMLParser
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor as GB
 
-BASE = os.getenv("API_BASE", "https://crossoutdb.com/api/v1")
+URL = "https://crosscalc.net/en/market-rush/"
 HORIZONS = {"6": 6, "48": 48, "168": 168, "336": 336}  # hours
 cache = {}
 
-def get(path):
-    req = urllib.request.Request(BASE + path, headers={"User-Agent": "crossout-resell-advisor (personal project)"})
+class Table(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.rows, self.cell = [], None
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.rows.append([])
+        elif tag in ("td", "th") and self.rows:
+            self.cell = []
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self.cell is not None:
+            self.rows[-1].append(" ".join("".join(self.cell).split()))
+            self.cell = None
+    def handle_data(self, data):
+        if self.cell is not None:
+            self.cell.append(data)
+
+def fetch():
+    req = urllib.request.Request(URL, headers={"User-Agent": "crossout-resell-advisor (personal project, hourly)"})
     with urllib.request.urlopen(req, timeout=90) as r:
-        return json.load(r)
+        return r.read().decode("utf-8")
 
-def lower(d):
-    return {k.lower(): v for k, v in d.items()}
+def parse(page):
+    """Returns {name: [sell, buy, sell lots, buy lots]}."""
+    t = Table()
+    t.feed(page)
+    head = next((r for r in t.rows if any(c.startswith("Buy price") for c in r)), None)
+    if not head:
+        return {}
+    cols = [next(i for i, c in enumerate(head) if c.startswith(n))
+            for n in ("Item", "Sell price", "Buy price", "Sell lots", "Buy lots")]
+    out = {}
+    for r in t.rows:
+        try:
+            v = [float("".join(r[i].split())) for i in cols[1:]]
+        except (ValueError, IndexError):
+            continue
+        if min(v) > 0:
+            out[r[cols[0]]] = v
+    return out
 
-def items(n=120):
-    keys = ("sellprice", "buyprice", "selloffers", "buyorders")
-    found = [lower(x) for x in get("/items")]
-    found = [d for d in found if not d.get("removed") and all((d.get(k) or 0) > 0 for k in keys)]
-    return sorted(found, key=lambda d: -min(d["selloffers"], d["buyorders"]))[:n]
-
-def history(item_id):
-    """Hourly prices for 90 days. Only downloads what the cache is missing."""
-    h = cache.setdefault(str(item_id), {})
-    floor = int(time.time()) // 3600 - 90 * 24
-    since = max((int(k) for k in h), default=floor) * 3600
-    for r in get(f"/market-all/{item_id}?startTimestamp={since}"):
-        if isinstance(r, dict):
-            d = lower(r)
-            r = [0, d["sellprice"], d["buyprice"], d["selloffers"], d["buyorders"], 0, d["unixdatetime"]]
-        if r[1] > 0 and r[2] > 0:
-            h[str(int(r[6]) // 3600)] = r[1:5]
-    for k in [k for k in h if int(k) < floor]:
+def history(name, row):
+    """Adds this hour's price and returns up to 90 days, hour by hour."""
+    h = cache.setdefault(name, {})
+    now = int(time.time()) // 3600
+    h[str(now)] = row
+    for k in [k for k in h if int(k) < now - 90 * 24]:
         del h[k]
-    if not h:
-        return None
     hours = sorted(map(int, h))
     seq, prev = [], None
     for t in range(hours[0], hours[-1] + 1):
@@ -57,22 +77,17 @@ def main():
     if os.path.exists("history.json"):
         cache.update(json.load(open("history.json")))
     series, result, quality = [], [], {}
-    for d in items():
-        try:
-            r = history(d["id"])
-            if r:
-                series.append((features(*r), np.log(r[1][:, 0]), r[0]))
-                result.append({"n": d["name"], "s": d["sellprice"] / 100, "b": d["buyprice"] / 100,
-                               "so": d["selloffers"], "bo": d["buyorders"], "p": {}})
-        except Exception as e:
-            print("skipped", d["name"], e)
-        time.sleep(1)  # be polite to the community server
-    if not result:
-        raise SystemExit("No data received; keeping the previous site.")
+    snap = parse(fetch())
+    if not snap:
+        raise SystemExit("No prices found on the page; keeping the previous site.")
+    for name, row in sorted(snap.items(), key=lambda x: -min(x[1][2:]))[:150]:
+        r = history(name, row)
+        series.append((features(*r), np.log(r[1][:, 0]), r[0]))
+        result.append({"n": name, "s": row[0], "b": row[1], "so": row[2], "bo": row[3], "p": {}})
     json.dump(cache, open("history.json", "w"))
     for key, h in HORIZONS.items():
-        parts = [(F[168:-h], np.clip(ls[168 + h:] - ls[168:-h], -.7, .7), first + np.arange(168, len(ls) - h))
-                 for F, ls, first in series if len(ls) > 168 + h]
+        parts = [(F[24:-h], np.clip(ls[24 + h:] - ls[24:-h], -.7, .7), first + np.arange(24, len(ls) - h))
+                 for F, ls, first in series if len(ls) > 24 + h]
         if not parts:
             continue
         X, y, t = (np.concatenate(p) for p in zip(*parts))

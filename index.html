@@ -24,7 +24,7 @@ td,th{text-align:right;padding:10px;border-bottom:1px solid var(--line);white-sp
 <section id="best" aria-live="polite">Loading market data…</section>
 <div class="wrap"><table id="rest"></table></div>
 <p id="status"></p>
-<p>Estimates only, never a guarantee. Game updates and events can move prices suddenly. Prices from CrossoutDB.</p>
+<p>Estimates only, never a guarantee. Game updates and events can move prices suddenly. Prices from crosscalc.net.</p>
 </main><script>
 const $=id=>document.getElementById(id),f=n=>n.toFixed(2);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -33,15 +33,16 @@ function show(){
   if(!data)return;
   const h=$("hold").value,coins=+$("coins").value,keep=1-$("fee").value/100,q=data.quality[h];
   const age=Math.round((Date.now()/1000-data.updated)/3600);
-  $("status").textContent="Data updated "+age+" h ago. "+(!q?"The AI does not have enough history for this waiting time yet.":q.useful?"On unseen data the AI’s average price error was "+f(q.error*100)+"%, against "+f(q.naive*100)+"% when assuming no change.":"For this waiting time the AI did no better than assuming no change, so current prices are used.");
-  const list=data.items.filter(i=>i.p[h]).map(i=>{
+  $("status").textContent="Data updated "+age+" h ago. "+(!q?"The AI is still collecting history for this waiting time, so these use current prices only.":q.useful?"On unseen data the AI’s average price error was "+f(q.error*100)+"%, against "+f(q.naive*100)+"% when assuming no change.":"For this waiting time the AI did no better than assuming no change, so current prices are used.");
+  const list=data.items.map(i=>{
+    const p=i.p[h]||[0,0];
     const cost=$("mode").value=="order"?i.b+.01:i.s;
-    const sell=i.s*Math.exp(i.p[h][0])-.01,low=i.s*Math.exp(i.p[h][1])-.01;
+    const sell=i.s*Math.exp(p[0])-.01,low=i.s*Math.exp(p[1])-.01;
     const unit=sell*keep-cost,qty=Math.min(Math.floor(coins/cost),Math.max(1,Math.floor(Math.min(i.so,i.bo)*.2)));
-    const safe=low*keep>cost;
-    return{n:esc(i.n),cost,sell,unit,qty,safe,total:unit*qty,score:unit*qty*(safe?1:.5)};
+    const safe=!!i.p[h]&&low*keep>cost;
+    return{n:esc(i.n),cost,sell,unit,qty,safe,ai:!!i.p[h],total:unit*qty,score:unit*qty*(safe?1:.5)};
   }).filter(x=>x.qty>0&&x.unit>0).sort((a,b)=>b.score-a.score).slice(0,10);
-  const tag=x=>x.safe?'<span class="safe">Lower risk</span>':'<span class="risky">Risky</span>';
+  const tag=x=>!x.ai?'<span class="risky">No AI forecast yet</span>':x.safe?'<span class="safe">Lower risk</span>':'<span class="risky">Risky</span>';
   const b=list[0];
   $("best").innerHTML=b?`<h2>Buy ${b.qty} × ${b.n}</h2><div class="big">+${f(b.total)} coins expected</div><p>Pay ${f(b.cost)} each, then list at about ${f(b.sell)}. ${tag(b)}</p>`:"<h2>No profitable buy found</h2><p>Keep your coins, or try another waiting time or more coins.</p>";
   $("rest").innerHTML=list.length>1?"<tr><th>Other options</th><th>Quantity</th><th>Buy at</th><th>Sell at</th><th>Profit</th><th>Risk</th></tr>"+list.slice(1).map(x=>`<tr><td>${x.n}</td><td>${x.qty}</td><td>${f(x.cost)}</td><td>${f(x.sell)}</td><td>${f(x.total)}</td><td>${tag(x)}</td></tr>`).join(""):"";
